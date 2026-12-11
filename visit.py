@@ -190,11 +190,16 @@ def main():
     stats = {"requests": 0, "resources": 0, "deep": 0}
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(
+        # GitHub runner 预装了 Chrome，用它省掉整个 Chromium 下载（每个 job 省 1~2 分钟）
+        channel = (os.environ.get("PV_CHANNEL") or "").strip() or None
+        launch_kw = dict(
             headless=True,
             args=["--disable-blink-features=AutomationControlled",
                   "--no-sandbox", "--disable-dev-shm-usage"],
         )
+        if channel:
+            launch_kw["channel"] = channel
+        browser = p.chromium.launch(**launch_kw)
         ctx = browser.new_context(
             user_agent=ua,
             viewport=vp,

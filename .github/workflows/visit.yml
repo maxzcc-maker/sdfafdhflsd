@@ -3,8 +3,9 @@ name: 慢速访问
 # 每次运行 = 一批 job，每个 job 一台全新 runner = 一个新出口 IP。
 # 公有仓库的 Actions 不限量、不要信用卡。
 #
-# 手动触发时在「Total」里填本批要跑多少次（1~250）。
-# 慢速靠两处：批次之间隔多久由主人决定；批内 job 排队不并发。
+# 手动触发时填：本批次数、目标网址、并发数。
+# 「并发」安全，因为每个 job 来自不同 runner、不同 IP——
+# 同一秒来几个不同 IP 的访客，正是真实流量长什么样。
 
 on:
   workflow_dispatch:
@@ -17,6 +18,10 @@ on:
         description: '目标网址（留空则用仓库变量 PV_URL）'
         required: false
         default: ''
+      parallel:
+        description: '同时进行几个（1~10，建议 5）'
+        required: false
+        default: '5'
 
 permissions:
   contents: read
@@ -27,48 +32,51 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
+      parallel: ${{ steps.gen.outputs.parallel }}
     steps:
       - id: gen
         env:
           TOTAL: ${{ github.event.inputs.total || '50' }}
+          PARALLEL: ${{ github.event.inputs.parallel || '5' }}
         run: |
           python3 - <<'PY'
           import json, os
-          try:
-              n = int(os.environ.get('TOTAL', '50'))
-          except ValueError:
-              n = 50          # 填了乱七八糟的数，按 50 算，别让整个 job 挂
-          n = max(1, min(n, 250))
-          print(f'本批次数：{n}')
+
+          def to_int(key, default, lo, hi):
+              try:
+                  v = int(os.environ.get(key) or default)
+              except ValueError:
+                  v = default          # 填了乱七八糟的数，按默认算，别让整个 job 挂
+              return max(lo, min(v, hi))
+
+          n = to_int('TOTAL', 50, 1, 250)
+          par = to_int('PARALLEL', 5, 1, 10)
+          print(f'本批次数：{n}，并发：{par}')
           with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
               f.write(f'matrix={json.dumps(list(range(1, n + 1)))}\n')
+              f.write(f'parallel={par}\n')
           PY
 
   visit:
     needs: plan
     runs-on: ubuntu-latest
-    # 串行排队，不并发。同一秒来十个请求反而扎眼。
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: ${{ fromJSON(needs.plan.outputs.parallel) }}
       matrix:
         n: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: 装 Playwright 与 Chromium
+      - name: 装 Playwright（不下载 Chromium，用 runner 自带的 Chrome）
         run: |
-          python -m pip install --quiet playwright
-          python -m playwright install --with-deps chromium
+          python3 -m pip install --quiet --break-system-packages playwright
 
       - name: 访问一次
         env:
           PV_URL: ${{ github.event.inputs.url || vars.PV_URL }}
-        run: python visit.py
+          PV_CHANNEL: chrome
+        run: python3 visit.py
 
       - name: 报告出口 IP
         if: always()
